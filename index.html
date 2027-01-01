@@ -86,6 +86,10 @@
     background: var(--card2); border: 1px solid var(--line); padding: 12px 18px; border-radius: 12px; display: none; z-index: 9; }
   .toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; }
   .toggle input { width: 28px; height: 28px; }
+  .mic { display: block; margin: 16px auto 6px; width: 104px; height: 104px; border-radius: 50%;
+    background: var(--accent); color: #1a1300; font-size: 46px; }
+  .mic.on { background: var(--bad); animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.08); } }
   .back { background: none; color: var(--blue); font-size: 18px; padding: 8px 0; }
 </style>
 </head>
@@ -112,7 +116,7 @@
 
   // ---------- Saved data ----------
   function freshState() {
-    return { done: {}, cards: {}, streak: 0, lastDay: null, slow: false, workOn: true };
+    return { done: {}, cards: {}, streak: 0, lastDay: null, slow: false, workOn: true, speakOn: true };
   }
   let S;
   try { S = Object.assign(freshState(), JSON.parse(localStorage.getItem(KEY) || "{}")); }
@@ -175,6 +179,126 @@
     if (voice) u.voice = voice;
     u.rate = S.slow ? 0.6 : 0.9;
     speechSynthesis.speak(u);
+  }
+
+  // ---------- Listening (speech recognition) ----------
+  const Recog = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const canListen = !!Recog;
+  let rec = null;
+  function stopListening() { if (rec) { try { rec.abort(); } catch (e) {} rec = null; } }
+  // Calls back with a list of what it heard, or an error word
+  function listen(onHeard, onError) {
+    stopListening();
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    let got = false;
+    const r = new Recog(); rec = r;
+    r.lang = "es-MX"; r.interimResults = false; r.continuous = false; r.maxAlternatives = 5;
+    const timer = setTimeout(() => { try { r.stop(); } catch (e) {} }, 8000);
+    r.onresult = (e) => {
+      got = true; const res = e.results[0], list = [];
+      for (let k = 0; k < res.length; k++) list.push(res[k].transcript);
+      clearTimeout(timer); rec = null; onHeard(list);
+    };
+    r.onerror = (e) => { if (got) return; got = true; clearTimeout(timer); rec = null; onError(e.error || "error"); };
+    r.onend = () => { clearTimeout(timer); if (!got) { got = true; rec = null; onError("no-speech"); } };
+    try { r.start(); } catch (e) { got = true; clearTimeout(timer); rec = null; onError("start"); }
+  }
+  const NUMS = { "1": "uno", "2": "dos", "3": "tres", "4": "cuatro", "5": "cinco", "6": "seis", "7": "siete",
+    "8": "ocho", "9": "nueve", "10": "diez", "11": "once", "12": "doce", "15": "quince", "20": "veinte",
+    "30": "treinta", "40": "cuarenta", "50": "cincuenta", "100": "cien", "1000": "mil", "1.000": "mil" };
+  function spoken(t) {
+    return plain(String(t).replace(/\d+(\.\d+)?/g, n => NUMS[n] || n))
+      .replace(/^(el|la|los|las) /, "");
+  }
+  function closeness(a, b) { // 1 = same, 0 = nothing alike
+    if (a === b) return 1;
+    const m = a.length, n = b.length; if (!m || !n) return 0;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return 1 - prev[n] / Math.max(m, n);
+  }
+  function bestMatch(heard, target) {
+    const t = spoken(target.replace("...", ""));
+    let best = 0;
+    heard.forEach(h => { best = Math.max(best, closeness(spoken(h), t)); });
+    return best;
+  }
+  function micHelp(err) {
+    if (err === "not-allowed" || err === "service-not-allowed")
+      return "Your iPhone didn't let the app use the microphone. Open the Settings app, tap Apps, then Safari, then Microphone, and pick Allow. Also check Settings, General, Keyboard, and turn on Enable Dictation.";
+    if (err === "no-speech") return "I didn't hear anything. Tap the microphone and speak right after.";
+    if (err === "audio-capture") return "I couldn't reach the microphone. Close other apps using it and try again.";
+    if (err === "network") return "Listening needs an internet connection. Check your signal and try again.";
+    return "Listening didn't work that time. Tap the microphone to try again.";
+  }
+
+  // One "say it out loud" question. hard = show English only. done(ok) moves on.
+  function mountSay(box, c, hard, done) {
+    let tries = 0, over = false;
+    box.innerHTML = `
+      <p class="big-sub">${hard ? "Say this in Spanish" : "Say this out loud in Spanish"}</p>
+      <div class="big-word">${esc(hard ? c.en : c.es)}</div>
+      <div class="big-sub" id="sub">${hard ? "" : esc(c.en)}</div>
+      <div style="text-align:center;margin-top:12px">
+        ${hard ? `<button class="btn alt small" id="showIt" style="display:inline-block;width:auto;padding:10px 18px">Show me</button>`
+          : `<button class="speak" data-say="${esc(c.es)}" aria-label="Hear it">🔊</button>`}
+      </div>
+      ${canListen ? `<button class="mic" id="mic" aria-label="Tap and speak">🎤</button>
+        <p class="big-sub" id="micLabel">Tap the microphone, then speak</p>`
+      : `<p class="muted" style="text-align:center;margin-top:16px">Say it out loud, then tap 🔊 to hear how it should sound.</p>
+        <div class="row"><button class="btn alt" id="selfNo">✗ Not yet</button><button class="btn" id="selfYes">✓ I said it</button></div>`}
+      <div class="feedback" id="sfb"></div>
+      <div id="after"></div>`;
+    bindSpeak(box);
+    function reveal() {
+      if (!hard) return;
+      $("#sub").innerHTML = esc(c.es) + ` <button class="speak" style="width:40px;height:40px;font-size:18px;vertical-align:middle" data-say="${esc(c.es)}">🔊</button>`;
+      bindSpeak(box); const b = $("#showIt"); if (b) b.style.display = "none";
+    }
+    if (hard) $("#showIt").onclick = () => { reveal(); say(c.es); };
+    function finish(ok) { if (over) return; over = true; stopListening(); done(ok); }
+    function nextBtn(ok, label) {
+      $("#after").innerHTML = `<button class="btn ${ok ? "" : "alt"}" id="goOn">${label || "Next"}</button>`;
+      $("#goOn").onclick = () => finish(ok);
+    }
+    if (!canListen) {
+      $("#selfYes").onclick = () => finish(true);
+      $("#selfNo").onclick = () => { reveal(); say(c.es); finish(false); };
+      return;
+    }
+    const mic = $("#mic"), label = $("#micLabel"), fb = $("#sfb");
+    mic.onclick = () => {
+      if (over || mic.classList.contains("on")) return;
+      mic.classList.add("on"); label.textContent = "Listening... speak now"; fb.textContent = "";
+      listen((heard) => {
+        mic.classList.remove("on"); label.textContent = "Tap the microphone, then speak";
+        const score = bestMatch(heard, c.es);
+        if (score >= 0.75) {
+          fb.className = "feedback good";
+          fb.textContent = score >= 0.95 ? "¡Perfecto! I understood you." : "¡Bien! Close enough, I understood you.";
+          reveal(); mic.style.display = "none"; label.style.display = "none";
+          nextBtn(true);
+        } else {
+          tries++; reveal();
+          fb.className = "feedback bad";
+          fb.innerHTML = `I heard: "${esc(heard[0] || "")}". Tap 🔊 to hear it, then try again.`;
+          if (tries >= 3) { mic.style.display = "none"; label.style.display = "none"; nextBtn(false); }
+          else {
+            $("#after").innerHTML = `<button class="btn alt small" id="skipSay">Skip this one</button>`;
+            $("#skipSay").onclick = () => finish(false);
+          }
+        }
+      }, (err) => {
+        mic.classList.remove("on"); label.textContent = "Tap the microphone, then speak";
+        fb.className = "feedback bad"; fb.style.fontSize = "16px"; fb.textContent = micHelp(err);
+        $("#after").innerHTML = `<button class="btn alt small" id="skipSay">Skip this one</button>`;
+        $("#skipSay").onclick = () => finish(false);
+      });
+    };
   }
 
   // ---------- Helpers ----------
@@ -252,12 +376,16 @@
         <button class="btn alt" id="m3">👂 Listen and pick</button>
         <p class="muted" style="margin:6px 4px 14px">Hear it spoken, choose what it means.</p>
         <button class="btn alt" id="m4">⌨️ Type it</button>
-        <p class="muted" style="margin:6px 4px 14px">See the English, type the Spanish.</p>`;
+        <p class="muted" style="margin:6px 4px 14px">See the English, type the Spanish.</p>
+        <button class="btn alt" id="m5">🎤 Say it</button>
+        <p class="muted" style="margin:6px 4px 14px">${canListen ? "Say it out loud. The app listens and tells you if it understood you. Words you know well show only the English."
+          : "Say it out loud, then compare. (This browser can't listen. Open the app in Safari for listening.)"}</p>`;
       const pool = () => { const d = dueCards(); return d.length >= 5 ? d : learnedCards(); };
       $("#m1").onclick = () => practice("flash", pool());
       $("#m2").onclick = () => practice("pick", pool());
       $("#m3").onclick = () => practice("listen", pool());
       $("#m4").onclick = () => practice("type", pool());
+      $("#m5").onclick = () => practice("speak", pool());
     },
 
     progress() {
@@ -272,7 +400,9 @@
         <div class="card"><h2>Settings</h2>
           <label class="toggle"><span>Slow voice</span><input type="checkbox" id="slow" ${S.slow ? "checked" : ""}></label>
           <label class="toggle"><span>Show MRI work phrases</span><input type="checkbox" id="work" ${S.workOn ? "checked" : ""}></label>
+          <label class="toggle"><span>Speaking questions in lessons</span><input type="checkbox" id="speakSet" ${S.speakOn ? "checked" : ""}></label>
           <button class="btn alt small" id="test">🔊 Test the voice</button>
+          ${canListen ? `<button class="btn alt small" id="testMic">🎤 Test the microphone</button>` : `<p class="muted">This browser can't listen to you speak. Open the app in Safari to use speaking practice.</p>`}
           ${voice ? "" : `<p class="muted">If you hear no sound, check that your iPhone isn't on silent.</p>`}
         </div>
         <div class="card"><h2>Backup</h2>
@@ -287,6 +417,12 @@
       $("#slow").onchange = (e) => { S.slow = e.target.checked; save(); };
       $("#work").onchange = (e) => { S.workOn = e.target.checked; save(); };
       $("#test").onclick = () => say("Hola, ¿cómo está?");
+      $("#speakSet").onchange = (e) => { S.speakOn = e.target.checked; save(); };
+      if ($("#testMic")) $("#testMic").onclick = () => {
+        toast("Say: hola"); const b = $("#testMic"); b.textContent = "🎤 Listening... say hola";
+        listen((h) => { b.textContent = "🎤 Test the microphone"; alert('It works. I heard: "' + (h[0] || "") + '"'); },
+               (err) => { b.textContent = "🎤 Test the microphone"; alert(micHelp(err)); });
+      };
       $("#exp").onclick = exportData;
       $("#imp").onclick = () => $("#importFile").click();
       $("#reset").onclick = () => {
@@ -320,10 +456,21 @@
     const myGen = ++gen;
     const cards = l.items.map((it, i) => byId[l.id + ":" + i]);
     const qs = shuffle(cards).slice(0, Math.min(8, cards.length)).map((c, i) => ({ c, dir: i % 2 ? "en" : "es" }));
+    if (canListen && S.speakOn) {
+      const doneCount = Object.keys(S.done).length;
+      const nSay = doneCount >= 9 ? 4 : doneCount >= 6 ? 3 : doneCount >= 3 ? 2 : 1;
+      for (let k = 0; k < nSay; k++) qs[qs.length - 1 - k].dir = "say";
+    }
     let i = 0, right = 0;
     function show() {
       if (i >= qs.length) return finish();
       const { c, dir } = qs[i];
+      if (dir === "say") {
+        setHead("Quiz: " + l.title, `Question ${i + 1} of ${qs.length}`);
+        app.innerHTML = `<div class="progress-bar"><div style="width:${(i / qs.length) * 100}%"></div></div><div class="card" id="sayBox"></div>`;
+        mountSay($("#sayBox"), c, false, (ok) => { if (myGen !== gen) return; if (ok) right++; i++; show(); });
+        return;
+      }
       const others = shuffle(cards.filter(x => x.id !== c.id && x.en !== c.en)).slice(0, 3);
       const opts = shuffle([c, ...others]);
       const ask = dir === "es" ? c.es : c.en, ansKey = dir === "es" ? "en" : "es";
@@ -371,17 +518,21 @@
     const list = shuffle(pool).slice(0, 10);
     if (!list.length) { screens.practice(); return; }
     let i = 0, right = 0;
-    const titles = { flash: "Flashcards", pick: "Pick the answer", listen: "Listen and pick", type: "Type it" };
+    const titles = { flash: "Flashcards", pick: "Pick the answer", listen: "Listen and pick", type: "Type it", speak: "Say it" };
     function bar() { return `<button class="back" id="quit">‹ Stop</button>
       <div class="progress-bar"><div style="width:${(i / list.length) * 100}%"></div></div>`; }
     function next(ok, c) { grade(c.id, ok); if (ok) right++; i++; show(); }
-    function wireQuit() { $("#quit").onclick = () => { gen++; if (i > 0) markActive(); screens.practice(); }; }
+    function wireQuit() { $("#quit").onclick = () => { gen++; stopListening(); if (i > 0) markActive(); screens.practice(); }; }
 
     function show() {
       if (i >= list.length) return finish();
       const c = list[i];
       setHead(titles[mode], `${i + 1} of ${list.length}`);
-      if (mode === "flash") {
+      if (mode === "speak") {
+        app.innerHTML = bar() + `<div class="card" id="sayBox"></div>`;
+        wireQuit();
+        mountSay($("#sayBox"), c, (S.cards[c.id] || {}).box >= 3, (ok) => { if (myGen === gen) next(ok, c); });
+      } else if (mode === "flash") {
         app.innerHTML = bar() + `
           <button class="flash" id="card"><div class="es">${esc(c.es)}</div>
             <div class="hint">Think of the meaning, then tap to flip</div></button>
@@ -492,7 +643,7 @@
     r.readAsText(f);
   };
 
-  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { gen++; if (window.speechSynthesis) speechSynthesis.cancel(); screens[b.dataset.tab](); window.scrollTo(0, 0); });
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { gen++; stopListening(); if (window.speechSynthesis) speechSynthesis.cancel(); screens[b.dataset.tab](); window.scrollTo(0, 0); });
   screens.home();
 })();
 </script>
