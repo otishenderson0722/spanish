@@ -107,6 +107,7 @@
   const DAY = 86400000;
   const BOX_DAYS = [0, 1, 3, 7, 14, 30]; // days until next review, by box 1..5
   const app = document.getElementById("app");
+  let gen = 0; // bumps when you leave a quiz or practice, so its timers stop
   const $ = (s) => document.querySelector(s);
 
   // ---------- Saved data ----------
@@ -316,6 +317,7 @@
 
   // ---------- Lesson quiz ----------
   function runQuiz(l) {
+    const myGen = ++gen;
     const cards = l.items.map((it, i) => byId[l.id + ":" + i]);
     const qs = shuffle(cards).slice(0, Math.min(8, cards.length)).map((c, i) => ({ c, dir: i % 2 ? "en" : "es" }));
     let i = 0, right = 0;
@@ -344,7 +346,7 @@
         const fb = $("#fb"); fb.className = "feedback " + (ok ? "good" : "bad");
         fb.textContent = ok ? "¡Correcto! Right!" : "Not quite. The answer is shown in green.";
         if (dir === "en") say(c.es);
-        setTimeout(() => { i++; show(); }, ok ? 1100 : 2200);
+        setTimeout(() => { if (myGen !== gen) return; i++; show(); }, ok ? 1100 : 2200);
       });
     }
     function finish() {
@@ -364,6 +366,7 @@
 
   // ---------- Practice sessions ----------
   function practice(mode, pool) {
+    const myGen = ++gen;
     setTab("practice");
     const list = shuffle(pool).slice(0, 10);
     if (!list.length) { screens.practice(); return; }
@@ -372,7 +375,7 @@
     function bar() { return `<button class="back" id="quit">‹ Stop</button>
       <div class="progress-bar"><div style="width:${(i / list.length) * 100}%"></div></div>`; }
     function next(ok, c) { grade(c.id, ok); if (ok) right++; i++; show(); }
-    function wireQuit() { $("#quit").onclick = () => { if (i > 0) markActive(); screens.practice(); }; }
+    function wireQuit() { $("#quit").onclick = () => { gen++; if (i > 0) markActive(); screens.practice(); }; }
 
     function show() {
       if (i >= list.length) return finish();
@@ -410,7 +413,7 @@
           if (!ok) b.classList.add("wrong");
           const fb = $("#fb"); fb.className = "feedback " + (ok ? "good" : "bad");
           fb.textContent = ok ? "¡Correcto!" : (mode === "listen" ? `It was: ${c.es}` : "Not quite. The answer is in green.");
-          setTimeout(() => next(ok, c), ok ? 1000 : 2300);
+          setTimeout(() => { if (myGen === gen) next(ok, c); }, ok ? 1000 : 2300);
         });
       } else {
         app.innerHTML = bar() + `<div class="card">
@@ -489,7 +492,7 @@
     r.readAsText(f);
   };
 
-  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { if (window.speechSynthesis) speechSynthesis.cancel(); screens[b.dataset.tab](); window.scrollTo(0, 0); });
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { gen++; if (window.speechSynthesis) speechSynthesis.cancel(); screens[b.dataset.tab](); window.scrollTo(0, 0); });
   screens.home();
 })();
 </script>
